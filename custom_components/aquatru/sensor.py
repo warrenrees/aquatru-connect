@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -14,6 +15,7 @@ from homeassistant.components.sensor import (
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import AquaTruConfigEntry
 from .api import AquaTruDeviceData
@@ -27,6 +29,7 @@ from .const import (
     SENSOR_MCU_VERSION,
     SENSOR_MONEY_SAVED,
     SENSOR_MQTT_STATUS,
+    SENSOR_PURCHASE_DATE,
     SENSOR_TDS_CLEAN,
     SENSOR_TDS_REDUCTION,
     SENSOR_TDS_TAP,
@@ -34,6 +37,8 @@ from .const import (
     SENSOR_USAGE_MONTHLY,
     SENSOR_USAGE_TOTAL,
     SENSOR_USAGE_WEEKLY,
+    SENSOR_USAGE_YEARLY,
+    SENSOR_VOC_FILTER_TYPE,
     SENSOR_WIFI_NETWORK,
     SENSOR_WIFI_VERSION,
     UNIT_BOTTLES,
@@ -130,6 +135,15 @@ SENSOR_DESCRIPTIONS: tuple[AquaTruSensorEntityDescription, ...] = (
         value_fn=lambda data: data.monthly_usage,
     ),
     AquaTruSensorEntityDescription(
+        key=SENSOR_USAGE_YEARLY,
+        translation_key="usage_yearly",
+        native_unit_of_measurement=UnitOfVolume.GALLONS,
+        device_class=SensorDeviceClass.WATER,
+        state_class=SensorStateClass.TOTAL,
+        icon="mdi:water-pump",
+        value_fn=lambda data: data.yearly_usage,
+    ),
+    AquaTruSensorEntityDescription(
         key=SENSOR_USAGE_TOTAL,
         translation_key="usage_total",
         native_unit_of_measurement=UnitOfVolume.GALLONS,
@@ -174,6 +188,23 @@ SENSOR_DESCRIPTIONS: tuple[AquaTruSensorEntityDescription, ...] = (
         value_fn=lambda data: data.filtration_time,
     ),
     AquaTruSensorEntityDescription(
+        key=SENSOR_VOC_FILTER_TYPE,
+        translation_key="voc_filter_type",
+        device_class=SensorDeviceClass.ENUM,
+        options=["standard", "ph_plus"],
+        icon="mdi:filter-cog",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda data: _voc_filter_type(data),
+    ),
+    AquaTruSensorEntityDescription(
+        key=SENSOR_PURCHASE_DATE,
+        translation_key="purchase_date",
+        device_class=SensorDeviceClass.DATE,
+        icon="mdi:calendar",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda data: _purchase_date(data),
+    ),
+    AquaTruSensorEntityDescription(
         key=SENSOR_WIFI_NETWORK,
         translation_key="wifi_network",
         icon="mdi:wifi",
@@ -205,6 +236,20 @@ def _calculate_tds_reduction(data: AquaTruDeviceData) -> float | None:
     if data.tds_tap is None or data.tds_clean is None or data.tds_tap == 0:
         return None
     return round(((data.tds_tap - data.tds_clean) / data.tds_tap) * 100, 1)
+
+
+def _voc_filter_type(data: AquaTruDeviceData) -> str | None:
+    """Return the type of VOC filter set for the purifier."""
+    if data.is_voc_ph is None:
+        return None
+    return "ph_plus" if data.is_voc_ph else "standard"
+
+
+def _purchase_date(data: AquaTruDeviceData) -> date | None:
+    """Return the purchase date in Home Assistant's time zone."""
+    if data.purchase_date is None:
+        return None
+    return dt_util.as_local(data.purchase_date).date()
 
 
 async def async_setup_entry(

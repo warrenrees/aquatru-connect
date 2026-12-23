@@ -77,6 +77,20 @@
         "name": "Cover Open"
       }
     },
+    "button": {
+      "reset_filter_pre": {
+        "name": "Reset Pre-Filter"
+      },
+      "reset_filter_ro": {
+        "name": "Reset RO Filter"
+      },
+      "reset_filter_voc": {
+        "name": "Reset VOC Filter (Standard)"
+      },
+      "reset_filter_voc_ph": {
+        "name": "Reset VOC Filter (pH+)"
+      }
+    },
     "sensor": {
       "tds_tap": {
         "name": "Tap Water TDS"
@@ -105,6 +119,9 @@
       "usage_monthly": {
         "name": "Monthly Water Usage"
       },
+      "usage_yearly": {
+        "name": "Yearly Water Usage"
+      },
       "usage_total": {
         "name": "Total Water Filtered"
       },
@@ -123,6 +140,16 @@
       },
       "filtration_time": {
         "name": "Filtration Time"
+      },
+      "voc_filter_type": {
+        "name": "VOC Filter Type",
+        "state": {
+          "standard": "Standard",
+          "ph_plus": "pH+"
+        }
+      },
+      "purchase_date": {
+        "name": "Purchase Date"
       },
       "wifi_network": {
         "name": "WiFi Network"

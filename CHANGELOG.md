@@ -2,6 +2,15 @@
 
 ### [Unreleased]
 
+### v1.2.0
+
+#### Added
+- **Yearly Water Usage** sensor.
+- **VOC Filter Type** (standard or pH+) and **Purchase Date** diagnostic sensors.
+- **Filter reset buttons** for the pre-filter, RO filter and both types of VOC filter.
+  They do the same as "I installed a new filter" in the AquaTru app and can't be undone,
+  so they are disabled by default. The new filter life can take up to 3 hours to show.
+
 ### v1.1.4
 
 #### Fixed

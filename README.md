@@ -9,8 +9,8 @@ A Home Assistant custom integration for AquaTru Connect WiFi water purifiers. Mo
 ## Features
 
 - **Water Quality Monitoring**: Real-time TDS (Total Dissolved Solids) readings for tap and filtered water
-- **Filter Life Tracking**: Monitor remaining life for Pre-Filter, RO Filter, and VOC Filter
-- **Usage Statistics**: Track daily, weekly, monthly, and total water consumption
+- **Filter Life Tracking**: Monitor remaining life for Pre-Filter, RO Filter, and VOC Filter, and reset it after a replacement
+- **Usage Statistics**: Track daily, weekly, monthly, yearly, and total water consumption
 - **Savings Calculator**: See how much money and plastic bottles you've saved
 - **Device Status**: Real-time status indicators for tank levels, filtering state, and connectivity
 - **Real-time Updates**: MQTT connection for instant TDS and status updates (when available)
@@ -22,6 +22,9 @@ Any WiFi-enabled AquaTru purifier that reports to the AquaTru cloud (and works i
 - AquaTru Classic Smart (WiFi-enabled)
 - AquaTru AD2020 (confirmed working)
 - AquaTru AT2050 (untested, may work)
+- AquaTru Carafe Smart AT130 (untested, uses the same data and should work)
+
+The Under Sink models are not connected devices, so they have no readings to show here.
 
 ## Installation
 
@@ -46,6 +49,7 @@ Any WiFi-enabled AquaTru purifier that reports to the AquaTru cloud (and works i
            ├── __init__.py
            ├── api.py
            ├── binary_sensor.py
+           ├── button.py
            ├── config_flow.py
            ├── const.py
            ├── coordinator.py
@@ -88,17 +92,20 @@ Any WiFi-enabled AquaTru purifier that reports to the AquaTru cloud (and works i
 | Daily Water Usage | Water filtered today | gal |
 | Weekly Water Usage | Water filtered this week | gal |
 | Monthly Water Usage | Water filtered this month | gal |
+| Yearly Water Usage | Water filtered this year | gal |
 | Total Water Filtered | Lifetime water filtered | gal |
 | Money Saved | Estimated money saved vs. bottled water | $ |
 | Bottles Saved | Estimated plastic bottles saved | bottles |
 | Connection Status | Device connection status | connected/disconnected |
 | Filtration Time | Filtration time reported by the purifier, which resets to zero | seconds |
+| VOC Filter Type | Type of VOC filter set for the purifier | Standard/pH+ |
+| Purchase Date | Purchase date set in the AquaTru app | date |
 | WiFi Network | Connected WiFi network name | - |
 | WiFi Version | WiFi module firmware version | - |
 | MCU Version | Main controller firmware version | - |
 | MQTT Status | Real-time connection status | connected/disconnected |
 
-> **Note**: *Money Saved* and *Bottles Saved* are estimates calculated from the total water filtered together with the bottle size and price you configured in the AquaTru app, mirroring the app's own figures (the AquaTru cloud does not return a money-saved value directly). *Daily Water Usage* is 0 until water is filtered that day. *Weekly/Monthly Water Usage* reflect the most recent period reported by the cloud.
+> **Note**: *Money Saved* and *Bottles Saved* are estimates calculated from the total water filtered together with the bottle size and price you configured in the AquaTru app, mirroring the app's own figures (the AquaTru cloud does not return a money-saved value directly). *Daily* and *Yearly Water Usage* are 0 until water is filtered in that day or year. *Weekly/Monthly Water Usage* reflect the most recent period reported by the cloud.
 
 > **Note**: Water-volume sensors report in gallons natively; Home Assistant automatically converts them to your configured unit system (e.g. liters) for display.
 
@@ -113,6 +120,19 @@ Any WiFi-enabled AquaTru purifier that reports to the AquaTru cloud (and works i
 | Clean Tank Removed | Clean water tank has been removed |
 | Purifier Synced | Device is synced with cloud |
 | Cover Open | Device cover is open |
+
+### Buttons
+
+These are disabled by default. Enable the ones you need on the device page.
+
+| Entity | Description |
+|--------|-------------|
+| Reset Pre-Filter | Tells AquaTru you installed a new pre-filter |
+| Reset RO Filter | Tells AquaTru you installed a new RO filter |
+| Reset VOC Filter (Standard) | Tells AquaTru you installed a new standard VOC filter |
+| Reset VOC Filter (pH+) | Tells AquaTru you installed a new VOC pH+ filter |
+
+> **Note**: A reset can't be undone, so only press a button after replacing that filter. The new filter life can take up to 3 hours to show.
 
 ## Example Automations
 
@@ -207,7 +227,6 @@ The MQTT Status sensor indicates whether real-time updates are active.
 - **Single Device per Entry**: Each config entry supports one AquaTru device. If you have multiple devices, add the integration multiple times.
 - **Usage Statistics**: Daily, weekly, and monthly usage are calculated server-side and may lag real usage. When the cloud has not yet reported the current week or month, the sensor shows the most recent period it has data for.
 - **MQTT Availability**: Real-time MQTT updates depend on AquaTru's AWS IoT infrastructure. If MQTT is unavailable, the integration falls back to cloud polling.
-- **Filter Reset**: Filter life cannot be reset through this integration; use the official AquaTru mobile app.
 
 ## Privacy & Security
 
