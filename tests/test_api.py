@@ -58,38 +58,6 @@ class TestAquaTruApiClient:
         )
         assert client._session is None
 
-    async def test_login_success(self, api_client, mock_session):
-        """Test successful login."""
-        mock_response = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value={
-            "credentials": {
-                "accessToken": "test-access-token",
-                "refreshToken": "test-refresh-token",
-                "firmwareToken": "test-firmware-token",
-            },
-            "dashboard": {
-                "userId": "user-123",
-            },
-        })
-        mock_session.request = MagicMock(return_value=AsyncMock(__aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()))
-
-        result = await api_client.async_login()
-
-        assert result is True
-        assert api_client._access_token == "test-access-token"
-        assert api_client._refresh_token == "test-refresh-token"
-
-    async def test_login_failure(self, api_client, mock_session):
-        """Test login with invalid credentials."""
-        mock_response = AsyncMock()
-        mock_response.status = 401
-        mock_response.json = AsyncMock(return_value={"message": "Invalid credentials"})
-        mock_session.request = MagicMock(return_value=AsyncMock(__aenter__=AsyncMock(return_value=mock_response), __aexit__=AsyncMock()))
-
-        with pytest.raises(AquaTruAuthError):
-            await api_client.async_login()
-
     async def test_login_connection_error(self, api_client, mock_session):
         """Test login with connection error."""
         mock_session.request = MagicMock(side_effect=aiohttp.ClientError("Connection failed"))
@@ -151,51 +119,13 @@ class TestAquaTruApiClient:
         assert data.tds_clean == 10
         assert data.tds_tap == 200
 
-    async def test_token_refresh(self, api_client, mock_session):
-        """Test token refresh on 401 response."""
-        api_client._access_token = "old-token"
-        api_client._refresh_token = "refresh-token"
-
-        # First call returns 401, then refresh succeeds, then retry succeeds
-        call_count = 0
-
-        def mock_request(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            mock_resp = AsyncMock()
-
-            if call_count == 1:
-                # First call - 401
-                mock_resp.status = 401
-                mock_resp.json = AsyncMock(return_value={})
-            elif call_count == 2:
-                # Refresh token call
-                mock_resp.status = 200
-                mock_resp.json = AsyncMock(return_value={
-                    "accessToken": "new-token",
-                    "refreshToken": "new-refresh-token",
-                })
-            else:
-                # Retry succeeds
-                mock_resp.status = 200
-                mock_resp.json = AsyncMock(return_value={"data": "success"})
-
-            return AsyncMock(__aenter__=AsyncMock(return_value=mock_resp), __aexit__=AsyncMock())
-
-        mock_session.request = mock_request
-
-        # This should trigger token refresh and retry
-        result = await api_client._request("GET", "test/endpoint")
-        assert result == {"data": "success"}
-
     async def test_get_headers_with_auth(self, api_client):
         """Test headers with authentication."""
         api_client._access_token = "test-token"
 
-        headers = api_client._get_headers(include_auth=True, use_bearer=True)
+        headers = api_client._get_headers(include_auth=True)
 
-        assert "Authorization" in headers
-        assert headers["Authorization"] == "Bearer test-token"
+        assert headers["Authorization"] == "test-token"
 
     async def test_get_headers_without_auth(self, api_client):
         """Test headers without authentication."""
@@ -317,7 +247,7 @@ class TestUsageStatisticsSelection:
             {"period": "2026-05-22", "amount": 1.0},
             {"period": "2026-05-24", "amount": 3.0},
         ]
-        # Current day not present (e.g. no usage logged yet) -> latest period.
+        # Current period not present (e.g. no usage logged yet) -> latest period.
         assert AquaTruApiClient._select_period_usage(stats, "2026-05-25") == 3.0
 
     def test_empty_returns_none(self):

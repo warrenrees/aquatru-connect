@@ -14,6 +14,8 @@ TO_REDACT = {
     "access_token",
     "refresh_token",
     "mac_address",
+    "device_mac",
+    "connection_name",
     "serial_number",
     "identity_id",
     "access_key_id",

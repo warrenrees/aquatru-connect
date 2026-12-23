@@ -168,7 +168,8 @@ SENSOR_DESCRIPTIONS: tuple[AquaTruSensorEntityDescription, ...] = (
         translation_key="filtration_time",
         native_unit_of_measurement=UnitOfTime.SECONDS,
         device_class=SensorDeviceClass.DURATION,
-        state_class=SensorStateClass.TOTAL_INCREASING,
+        # Not a running total: the purifier sets it back to zero
+        state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:timer",
         value_fn=lambda data: data.filtration_time,
     ),

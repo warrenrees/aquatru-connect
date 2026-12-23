@@ -108,10 +108,8 @@ async def test_entity_device_info(
         device_registry = dr.async_get(hass)
 
         # Find the device
-        device = device_registry.async_get_device(
-            identifiers={(DOMAIN, "test-device-id-123")}
-        )
-        assert device is not None
+        [device] = dr.async_entries_for_config_entry(device_registry, entry.entry_id)
+        assert device.identifiers == {(DOMAIN, "test-device-id-123")}
         assert device.name == "Test AquaTru"
         assert device.manufacturer == "AquaTru"
         assert device.model == "Classic Smart"
@@ -199,10 +197,8 @@ async def test_entity_firmware_versions(
         device_registry = dr.async_get(hass)
 
         # Find the device
-        device = device_registry.async_get_device(
-            identifiers={(DOMAIN, "test-device-id-123")}
-        )
-        assert device is not None
+        [device] = dr.async_entries_for_config_entry(device_registry, entry.entry_id)
+        assert device.identifiers == {(DOMAIN, "test-device-id-123")}
 
         # Firmware versions from mock_device_data fixture
         assert device.sw_version == "2.0.0"  # MCU version

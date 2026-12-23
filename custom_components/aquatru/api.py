@@ -6,10 +6,14 @@ This module provides the HTTP API client for communicating with the AquaTru clou
 service. It handles authentication, token refresh, and data retrieval.
 
 Data Flow:
-    1. Login: Phone/password authentication returns access token and dashboard data
-    2. Dashboard data: Contains device list and initial sensor readings
-    3. Polling: Subsequent calls to /user/purifiers refresh device data
+    1. Login: Phone/password authentication returns an access and a refresh token
+    2. Refresh: The refresh token renews the access token without a new login
+    3. Polling: Calls to /user/purifiers list the devices and their readings
     4. Statistics: Separate endpoint for daily/weekly/monthly usage
+
+AquaTru allows one session per account: a new login, from any device, cancels the
+previous one, while a refresh does not. So a login here signs the user out of the
+mobile app, and this client logs in only when there is no session left to refresh.
 
 The client can work standalone or with a provided aiohttp session. When no
 session is provided, it creates one with ThreadedResolver for reliable DNS
@@ -21,13 +25,16 @@ See Also:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiohttp
+from homeassistant.util import dt as dt_util
 
 from .const import (
     API_BASE_URL,
@@ -36,6 +43,8 @@ from .const import (
     ENDPOINT_LOGIN,
     ENDPOINT_PURIFIERS,
     ENDPOINT_REFRESH_TOKEN,
+    ENDPOINT_SETTINGS,
+    TOKEN_LIFETIME,
 )
 from .session import create_session
 
@@ -52,6 +61,16 @@ class AquaTruConnectionError(Exception):
 
 class AquaTruApiError(Exception):
     """General API error."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        """Keep the HTTP status, if there was one."""
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def is_refusal(self) -> bool:
+        """Return True if the service refused the request, rather than being unavailable."""
+        return self.status is not None and self.status < 500 and self.status not in (408, 429)
 
 
 @dataclass
@@ -100,7 +119,7 @@ class AquaTruDeviceData:
     weekly_usage: float | None = None
     monthly_usage: float | None = None
     total_usage: float | None = None  # purifiedAmount in gallons
-    filtration_time: int | None = None  # Total filtration time in seconds
+    filtration_time: int | None = None  # In seconds, resets to zero
     # Savings statistics
     money_saved: float | None = None
     bottles_saved: int | None = None
@@ -132,8 +151,13 @@ class AquaTruApiClient:
         password: str,
         country_code: str = DEFAULT_COUNTRY_CODE,
         session: aiohttp.ClientSession | None = None,
+        on_session_update: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
-        """Initialize the API client."""
+        """Initialize the API client.
+
+        on_session_update is awaited with the new session after every login and
+        refresh, in the form that restore_session accepts.
+        """
         # Store phone number - will add +1 prefix if needed during login
         self._phone = phone
         self._password = password
@@ -141,10 +165,9 @@ class AquaTruApiClient:
         self._session = session
         self._access_token: str | None = None
         self._refresh_token: str | None = None
-        self._firmware_token: str | None = None
         self._token_expiry: datetime | None = None
-        self._user_id: str | None = None
-        self._dashboard_data: dict[str, Any] | None = None
+        self._on_session_update = on_session_update
+        self._refresh_lock = asyncio.Lock()
         self._aws_settings: AquaTruAwsSettings | None = None
         self._close_session = False
 
@@ -170,23 +193,30 @@ class AquaTruApiClient:
         if self._close_session and self._session and not self._session.closed:
             await self._session.close()
 
-    def _get_headers(self, include_auth: bool = True, use_bearer: bool = True) -> dict[str, str]:
+    def restore_session(self, session: dict[str, Any]) -> None:
+        """Continue a session saved by on_session_update instead of logging in."""
+        self._access_token = session["access_token"]
+        self._refresh_token = session["refresh_token"]
+        self._token_expiry = datetime.fromisoformat(session["expires_at"])
+
+    async def _set_session(self, access_token: str, refresh_token: str | None) -> None:
+        """Start using new tokens."""
+        self._access_token = access_token
+        self._refresh_token = refresh_token
+        self._token_expiry = datetime.now(UTC) + TOKEN_LIFETIME
+        if self._on_session_update:
+            await self._on_session_update(
+                {
+                    "access_token": access_token,
+                    "refresh_token": refresh_token,
+                    "expires_at": self._token_expiry.isoformat(),
+                }
+            )
+
+    def _get_headers(self, include_auth: bool = True) -> dict[str, str]:
         """Get request headers.
 
-        The AquaTru API uses two different authorization header formats depending
-        on the endpoint:
-
-        Bearer token format (use_bearer=True, default):
-            Authorization: Bearer <token>
-            Used for: auth/refreshToken, auth/getSettings, and most internal endpoints
-
-        Raw token format (use_bearer=False):
-            authorization: <token>  (lowercase header name, no Bearer prefix)
-            Used for: user/purifiers, user/purifiers/{id}/statistic, and other
-            user-facing data endpoints
-
-        This quirk was discovered through traffic analysis of the mobile app.
-        Using the wrong format will result in 401 Unauthorized errors.
+        The service expects the bare token. With a "Bearer " prefix it answers 401.
         """
         headers = {
             "Content-Type": "application/json",
@@ -194,10 +224,7 @@ class AquaTruApiClient:
             "User-Agent": "Dart/3.6 (dart:io)",
         }
         if include_auth and self._access_token:
-            if use_bearer:
-                headers["Authorization"] = f"Bearer {self._access_token}"
-            else:
-                headers["authorization"] = self._access_token
+            headers["Authorization"] = self._access_token
         return headers
 
     async def _request(
@@ -207,12 +234,12 @@ class AquaTruApiClient:
         data: dict[str, Any] | None = None,
         include_auth: bool = True,
         retry_auth: bool = True,
-        use_bearer: bool = True,
-    ) -> dict[str, Any]:
+    ) -> Any:
         """Make an API request."""
         session = await self._ensure_session()
         url = f"{API_BASE_URL}/{endpoint}"
-        headers = self._get_headers(include_auth, use_bearer)
+        headers = self._get_headers(include_auth)
+        token = self._access_token
 
         try:
             async with session.request(
@@ -222,14 +249,25 @@ class AquaTruApiClient:
                     response_data = await response.json()
                 except Exception as json_err:
                     _LOGGER.error("Failed to parse JSON response from %s: %s", endpoint, json_err)
+                    if response.status < 400:
+                        raise AquaTruApiError("Unreadable response") from json_err
                     response_data = {}
 
                 if response.status == 401 and retry_auth and include_auth:
                     # Token expired, try to refresh
                     _LOGGER.debug("Token expired, attempting refresh")
-                    await self._refresh_auth_token()
+                    refreshed = await self._refresh_auth_token(token)
+                    try:
+                        return await self._request(
+                            method, endpoint, data, include_auth, retry_auth=False
+                        )
+                    except AquaTruAuthError:
+                        if not refreshed:
+                            raise
+                    # The refreshed token is refused too: another device has signed in
+                    await self.async_login()
                     return await self._request(
-                        method, endpoint, data, include_auth, retry_auth=False, use_bearer=use_bearer
+                        method, endpoint, data, include_auth, retry_auth=False
                     )
 
                 if response.status == 401:
@@ -240,7 +278,7 @@ class AquaTruApiClient:
                     _LOGGER.error(
                         "API error %s: %s - %s", response.status, endpoint, error_msg
                     )
-                    raise AquaTruApiError(f"API error: {error_msg}")
+                    raise AquaTruApiError(f"API error: {error_msg}", response.status)
 
                 return response_data
 
@@ -251,25 +289,34 @@ class AquaTruApiClient:
             _LOGGER.error("Request timeout for %s", endpoint)
             raise AquaTruConnectionError("Request timed out") from err
 
+    @staticmethod
+    def _app_info() -> dict[str, Any]:
+        """Return the fields the mobile app sends with a login or refresh."""
+        return {
+            "devicePushToken": {"key": "fcm", "value": ""},
+            "deviceToken": "",
+            "appVersion": "2.0.57",
+            "osVersion": "14",
+            "mobilePlatform": "Android",
+        }
+
     async def async_login(self) -> bool:
-        """Authenticate with the API."""
+        """Log in with the phone number and password.
+
+        This signs the account out everywhere else, including the mobile app.
+        """
         # Ensure phone has + prefix
         phone = self._phone if self._phone.startswith("+") else f"+1{self._phone}"
-        _LOGGER.debug("Attempting login for %s (country: %s)", phone, self._country_code)
+        _LOGGER.debug("Logging in (country: %s)", self._country_code)
 
-        # Use the correct nested payload format discovered from traffic capture
         payload = {
             "phoneNumber": {
                 "phone": phone,
                 "countryCode": self._country_code,
             },
             "password": self._password,
-            "devicePushToken": {"key": "fcm", "value": ""},
-            "deviceToken": "",
             "firmwareToken": "",
-            "appVersion": "2.0.43",
-            "osVersion": "14",
-            "mobilePlatform": "Android",
+            **self._app_info(),
         }
 
         try:
@@ -280,80 +327,68 @@ class AquaTruApiClient:
                 include_auth=False,
             )
         except AquaTruApiError as err:
-            raise AquaTruAuthError(f"Login failed: {err}") from err
+            if err.is_refusal:
+                raise AquaTruAuthError(f"Login failed: {err}") from err
+            raise
 
-        if response is None:
-            raise AquaTruAuthError("Login failed: No response received")
+        # A refused login can also arrive as HTTP 200 with status false. Never log
+        # the response: it holds the account's personal details.
+        data = (response.get("data") or {}) if response.get("status") else {}
+        access_token = data.get("accessToken")
+        if not access_token:
+            raise AquaTruAuthError("Login failed: no access token received")
 
-        # Extract tokens from response - format is credentials.accessToken, etc.
-        credentials = response.get("credentials", {})
-        dashboard = response.get("dashboard", {})
-
-        self._access_token = credentials.get("accessToken")
-        self._refresh_token = credentials.get("refreshToken")
-        self._firmware_token = credentials.get("firmwareToken")
-
-        # Store dashboard data for device listing
-        self._dashboard_data = dashboard
-
-        # Get user ID from dashboard
-        user_data = dashboard.get("user", {})
-        self._user_id = user_data.get("id")
-
-        # Parse expiration date
-        expiration_date = credentials.get("expirationDate")
-        if expiration_date:
-            try:
-                # Parse ISO format: 2025-12-15T02:40:36.925Z
-                self._token_expiry = datetime.fromisoformat(
-                    expiration_date.replace("Z", "+00:00")
-                )
-            except ValueError:
-                self._token_expiry = datetime.now(UTC) + timedelta(hours=24)
-        else:
-            self._token_expiry = datetime.now(UTC) + timedelta(hours=24)
-
-        if not self._access_token:
-            _LOGGER.error("No access token in login response: %s", response)
-            raise AquaTruAuthError("No access token received")
-
-        _LOGGER.debug("Login successful, token expires at %s", self._token_expiry)
+        await self._set_session(access_token, data.get("refreshToken"))
+        _LOGGER.debug("Login successful")
         return True
 
-    async def _refresh_auth_token(self) -> bool:
-        """Refresh the authentication token."""
-        if not self._refresh_token:
-            _LOGGER.debug("No refresh token, performing full login")
-            return await self.async_login()
+    async def _refresh_auth_token(self, stale_token: str | None = None) -> bool:
+        """Renew the access token, logging in only if the session is gone.
 
-        try:
-            response = await self._request(
-                "POST",
-                ENDPOINT_REFRESH_TOKEN,
-                data={"refreshToken": self._refresh_token},
-                include_auth=False,
-                retry_auth=False,
+        stale_token is the token that was just refused. If another request has
+        replaced it in the meantime, there is nothing left to do.
+
+        Returns True if the session was refreshed, False if it took a login.
+        """
+        async with self._refresh_lock:
+            if stale_token is not None and self._access_token != stale_token:
+                return True
+
+            if not self._refresh_token:
+                _LOGGER.debug("No refresh token, logging in")
+                await self.async_login()
+                return False
+
+            try:
+                response = await self._request(
+                    "POST",
+                    ENDPOINT_REFRESH_TOKEN,
+                    data={"refreshToken": self._refresh_token, **self._app_info()},
+                    include_auth=False,
+                    retry_auth=False,
+                )
+            except AquaTruAuthError:
+                response = {}
+            except AquaTruApiError as err:
+                # An outage says nothing about the session, so don't log in over it
+                if not err.is_refusal:
+                    raise
+                response = {}
+
+            # A dead refresh token is reported as HTTP 200 with status false
+            data = (response.get("data") or {}) if response.get("status") else {}
+            access_token = data.get("accessToken")
+            if not access_token:
+                _LOGGER.debug("Session can no longer be refreshed, logging in")
+                await self.async_login()
+                return False
+
+            # The service normally sends no new refresh token: the old one stays valid
+            await self._set_session(
+                access_token, data.get("refreshToken") or self._refresh_token
             )
-
-            if "data" in response:
-                data = response["data"]
-            else:
-                data = response
-
-            self._access_token = data.get("accessToken") or data.get("access_token") or data.get("token")
-            new_refresh = data.get("refreshToken") or data.get("refresh_token")
-            if new_refresh:
-                self._refresh_token = new_refresh
-
-            expires_in = data.get("expiresIn", data.get("expires_in", 3600))
-            self._token_expiry = datetime.now(UTC) + timedelta(seconds=expires_in)
-
-            _LOGGER.debug("Token refreshed successfully")
+            _LOGGER.debug("Token refreshed")
             return True
-
-        except (AquaTruApiError, AquaTruAuthError):
-            _LOGGER.debug("Token refresh failed, performing full login")
-            return await self.async_login()
 
     async def async_get_settings(self) -> AquaTruAwsSettings | None:
         """Fetch AWS settings from the API.
@@ -362,8 +397,7 @@ class AquaTruApiClient:
         Cognito identity pool, user pool, and other settings that may change.
         """
         session = await self._ensure_session()
-        # Settings endpoint is on v2 API
-        url = "https://api.aquatruwater.com/v2/auth/getSettings"
+        url = f"{API_BASE_URL}/{ENDPOINT_SETTINGS}"
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -410,51 +444,25 @@ class AquaTruApiClient:
             _LOGGER.warning("Error fetching settings: %s", err)
             return None
 
-    async def async_ensure_authenticated(self) -> bool:
+    async def async_ensure_authenticated(self) -> None:
         """Ensure we have a valid authentication token."""
         if not self._access_token:
-            return await self.async_login()
+            await self.async_login()
 
         # Refresh if token expires in less than 5 minutes
-        if self._token_expiry and datetime.now(UTC) >= self._token_expiry - timedelta(minutes=5):
-            return await self._refresh_auth_token()
-
-        return True
+        elif self._token_expiry and datetime.now(UTC) >= self._token_expiry - timedelta(minutes=5):
+            await self._refresh_auth_token()
 
     async def async_get_devices(self) -> list[AquaTruDevice]:
         """Get list of devices for the user."""
         await self.async_ensure_authenticated()
 
-        devices = []
+        response = await self._request("GET", ENDPOINT_PURIFIERS)
+        purifiers = response if isinstance(response, list) else response.get("purifiers", [])
+        devices = [device for data in purifiers if (device := self._parse_device(data))]
 
-        # Use dashboard data from login if available
-        if self._dashboard_data:
-            purifiers = self._dashboard_data.get("purifiers", [])
-            for purifier_data in purifiers:
-                device = self._parse_device(purifier_data)
-                if device:
-                    devices.append(device)
-            _LOGGER.debug("Found %d devices from dashboard", len(devices))
-            return devices
-
-        # Fall back to API call
-        try:
-            response = await self._request("GET", ENDPOINT_PURIFIERS)
-
-            device_list = response.get("data", response.get("purifiers", response))
-
-            if isinstance(device_list, list):
-                for device_data in device_list:
-                    device = self._parse_device(device_data)
-                    if device:
-                        devices.append(device)
-
-            _LOGGER.debug("Found %d devices", len(devices))
-            return devices
-
-        except AquaTruApiError as err:
-            _LOGGER.error("Failed to get devices: %s", err)
-            return []
+        _LOGGER.debug("Found %d devices", len(devices))
+        return devices
 
     def _parse_device(self, data: dict[str, Any]) -> AquaTruDevice | None:
         """Parse device data from API response."""
@@ -490,14 +498,8 @@ class AquaTruApiClient:
             List of dicts with 'amount' and 'period' keys
         """
         endpoint = f"{ENDPOINT_PURIFIERS}/{device_id}/statistic?amount={amount}&timePeriod={time_period}"
-        try:
-            response = await self._request("GET", endpoint, use_bearer=False)
-            if isinstance(response, list):
-                return response
-            return []
-        except AquaTruApiError as err:
-            _LOGGER.warning("Failed to get %s statistics: %s", time_period, err)
-            return []
+        response = await self._request("GET", endpoint)
+        return response if isinstance(response, list) else []
 
     async def async_get_device_data(self, device_id: str) -> AquaTruDeviceData:
         """Get current data for a device."""
@@ -505,33 +507,18 @@ class AquaTruApiClient:
 
         device_data = AquaTruDeviceData(device_id=device_id)
 
-        # Fetch fresh data from user/purifiers endpoint (uses raw token, not Bearer)
-        try:
-            response = await self._request(
-                "GET",
-                ENDPOINT_PURIFIERS,
-                use_bearer=False,
-            )
+        purifiers = await self._request("GET", ENDPOINT_PURIFIERS)
+        purifier = next(
+            (p for p in purifiers if isinstance(p, dict) and p.get("id") == device_id), None
+        )
+        if purifier is None:
+            raise AquaTruApiError("The purifier was not found on this account")
+        self._parse_dashboard_purifier(purifier, device_data)
 
-            # Response is a list of purifiers
-            if isinstance(response, list):
-                for purifier in response:
-                    if purifier.get("id") == device_id:
-                        self._parse_dashboard_purifier(purifier, device_data)
-                        break
-                else:
-                    _LOGGER.warning("Device %s not found in purifiers list", device_id)
-            else:
-                _LOGGER.warning("Unexpected purifiers response type: %s", type(response))
-        except AquaTruApiError as err:
-            _LOGGER.warning("Failed to get purifier data: %s", err)
-        except Exception as err:
-            _LOGGER.exception("Unexpected error getting device data: %s", err)
-
-        # Fetch usage statistics
+        # Usage is extra: if only the statistics fail, keep the other readings
         try:
             await self._fetch_usage_statistics(device_id, device_data)
-        except Exception as err:
+        except AquaTruApiError as err:
             _LOGGER.warning("Failed to fetch usage statistics: %s", err)
 
         device_data.last_updated = datetime.now(UTC)
@@ -541,11 +528,11 @@ class AquaTruApiClient:
         self, device_id: str, device_data: AquaTruDeviceData
     ) -> None:
         """Fetch and parse usage statistics for daily, weekly, monthly usage."""
-        today = datetime.now()
+        today = dt_util.now()
 
-        # Get daily stats (last 7 days, find today's usage)
+        # Get daily stats. Days without usage are left out, so no entry means zero.
         daily_stats = await self.async_get_statistics(device_id, "day", 7)
-        device_data.daily_usage = self._select_period_usage(
+        device_data.daily_usage = self._exact_period_usage(
             daily_stats, today.strftime("%Y-%m-%d")
         )
 
@@ -565,6 +552,14 @@ class AquaTruApiClient:
                       device_data.daily_usage, device_data.weekly_usage, device_data.monthly_usage)
 
     @staticmethod
+    def _exact_period_usage(stats: list[dict[str, Any]], period: str) -> float | None:
+        """Return the usage for exactly this period, or zero if it has no entry."""
+        for entry in stats:
+            if entry.get("period") == period:
+                return AquaTruApiClient._safe_float(entry.get("amount"))
+        return 0.0
+
+    @staticmethod
     def _select_period_usage(
         stats: list[dict[str, Any]], current_period: str
     ) -> float | None:
@@ -572,7 +567,7 @@ class AquaTruApiClient:
 
         The ``/statistic`` endpoint returns a list of ``{"period", "amount"}``
         entries. We prefer an exact match on ``current_period``, but the API may
-        omit the current period entirely (e.g. no usage logged yet today) or
+        omit the current period entirely (e.g. no usage logged yet this week) or
         format it differently than our computed string (this is why the weekly
         ISO-week format in particular often failed to match). In those cases we
         fall back to the most recent period present so the sensor reports a real

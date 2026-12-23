@@ -2,6 +2,33 @@
 
 ### [Unreleased]
 
+### v1.1.4
+
+#### Fixed
+- **The integration no longer signs you out of the AquaTru app every day.** AquaTru
+  allows one session per account, and a new sign-in cancels the previous one. Token
+  refresh used an address that no longer exists, so the integration signed in again at
+  least daily. It now uses the current sign-in and refresh addresses and keeps its
+  session across restarts.
+- **Outages are reported.** Connection, server and sign-in errors were swallowed, which
+  turned readings "unknown". Entities now become unavailable, and the repair notice and
+  re-authentication prompt appear when they should.
+- **Usage no longer goes stale while MQTT is connected.** Every live message restarted the
+  polling timer, which could hold off polling indefinitely. Polling now runs every hour
+  with MQTT connected (was 6 hours).
+- A dropped MQTT connection is noticed right away, and polling returns to every 10 minutes.
+- Connection Status and the firmware versions now update live. The integration was
+  looking for the wrong field names in those messages.
+- **Daily Water Usage** shows 0 until water is filtered that day, instead of the figure
+  from the last day with usage. It also follows Home Assistant's time zone.
+- Diagnostics no longer include the purifier's MAC address and Wi-Fi network name.
+- A server fault during sign-in no longer asks for a new password.
+- A failed sign-in no longer writes account details to the log.
+
+#### Changed
+- **Filtration Time** is now a measurement instead of an ever-increasing total, because the
+  purifier sets it back to zero. Home Assistant may offer to fix its long-term statistics.
+
 ### v1.1.3
 
 #### Added

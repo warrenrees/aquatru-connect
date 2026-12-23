@@ -92,6 +92,7 @@ class AquaTruMqttClient:
         aws_settings: AwsIotSettings | None = None,
         on_message: Callable[[str, dict[str, Any]], None] | None = None,
         session: aiohttp.ClientSession | None = None,
+        on_connection_change: Callable[[], None] | None = None,
     ) -> None:
         """Initialize the MQTT client.
 
@@ -100,6 +101,8 @@ class AquaTruMqttClient:
             aws_settings: AWS IoT settings (if None, uses hardcoded defaults)
             on_message: Callback for received messages (topic, payload)
             session: Optional aiohttp session (if None, creates own session)
+            on_connection_change: Called on the event loop when the connection
+                drops or recovers by itself. Check is_connected for the new state.
         """
         # Clean MAC address: remove colons/dashes and lowercase
         self._device_mac = device_mac.replace(":", "").replace("-", "").lower()
@@ -114,6 +117,7 @@ class AquaTruMqttClient:
                 iot_endpoint=AWS_IOT_ENDPOINT,
             )
         self._on_message = on_message
+        self._on_connection_change = on_connection_change
         self._credentials: CognitoCredentials | None = None
         self._mqtt_connection: mqtt.Connection | None = None
         self._session = session
@@ -474,11 +478,18 @@ class AquaTruMqttClient:
         """
         _LOGGER.debug("MQTT connection interrupted: %s", error)
         self._connected = False
+        self._notify_connection_change()
 
     def _on_connection_resumed(self, connection, return_code, session_present, **kwargs) -> None:
         """Handle connection resumption."""
         _LOGGER.debug("MQTT connection resumed (return_code=%s)", return_code)
         self._connected = True
+        self._notify_connection_change()
+
+    def _notify_connection_change(self) -> None:
+        """Pass a connection change from the SDK's thread to the event loop."""
+        if self._on_connection_change and self._loop:
+            self._loop.call_soon_threadsafe(self._on_connection_change)
 
     async def _async_reconnect(self) -> None:
         """Attempt to reconnect after connection loss."""
@@ -631,7 +642,7 @@ def parse_device_status(payload: dict[str, Any]) -> dict[str, Any]:
         "isCleanRemoved": "is_clean_removed",
         "isPurifierSynced": "is_purifier_synced",
         "isCoverUp": "is_cover_up",
-        "isConnected": "is_connected",
+        "isOnline": "is_connected",
     }
 
     for api_key, local_key in status_mapping.items():
@@ -639,3 +650,17 @@ def parse_device_status(payload: dict[str, Any]) -> dict[str, Any]:
             result[local_key] = body[api_key]
 
     return result
+
+
+def parse_mcu_version(payload: dict[str, Any]) -> dict[str, Any]:
+    """Parse MCU-VERSION MQTT message into device data fields.
+
+    Payload format, as read by the mobile app:
+    {"body": {"mcuHardware": "...", "mcuFirmware": "SW-V8", "wifiVersion": "32"}}
+    """
+    body = payload.get("body", payload)
+    return {
+        local_key: str(body[api_key]).removeprefix("SW-V")
+        for api_key, local_key in (("mcuFirmware", "mcu_version"), ("wifiVersion", "wifi_version"))
+        if body.get(api_key)
+    }

@@ -12,6 +12,7 @@ from homeassistant.data_entry_flow import FlowResult
 
 from .api import (
     AquaTruApiClient,
+    AquaTruApiError,
     AquaTruAuthError,
     AquaTruConnectionError,
     AquaTruDevice,
@@ -89,7 +90,7 @@ async def _validate_with_error_handling(
         return (True, errors, devices)
     except AquaTruAuthError:
         errors["base"] = ERROR_INVALID_CREDENTIALS
-    except AquaTruConnectionError:
+    except (AquaTruConnectionError, AquaTruApiError):
         errors["base"] = ERROR_CANNOT_CONNECT
     except NoDevicesError:
         errors["base"] = ERROR_NO_DEVICES
