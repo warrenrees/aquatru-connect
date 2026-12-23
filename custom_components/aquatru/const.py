@@ -5,13 +5,14 @@ from typing import Final
 DOMAIN: Final = "aquatru"
 
 # API Configuration
-API_BASE_URL: Final = "https://api.aquatruwater.com/v1"
+API_BASE_URL: Final = "https://api.aquatruwater.com"
 API_TIMEOUT_SECONDS: Final = 30
 
 # Polling intervals
 DEFAULT_SCAN_INTERVAL: Final = timedelta(minutes=10)
-# Longer polling interval when MQTT is connected (fallback only)
-MQTT_FALLBACK_SCAN_INTERVAL: Final = timedelta(hours=6)
+# Longer polling interval when MQTT is connected. Usage only comes from polling,
+# so this is also how old the usage sensors can get.
+MQTT_FALLBACK_SCAN_INTERVAL: Final = timedelta(hours=1)
 
 # MQTT Configuration
 MQTT_KEEP_ALIVE_SECONDS: Final = 30
@@ -24,10 +25,17 @@ CREDENTIAL_CHECK_INTERVAL: Final = timedelta(minutes=10)
 # Number of consecutive failures before creating a repair issue
 CONNECTION_FAILURE_THRESHOLD: Final = 3
 
-# API Endpoints (note: /v1 prefix is included in base URL)
-ENDPOINT_LOGIN: Final = "user/auth/login"
-ENDPOINT_REFRESH_TOKEN: Final = "auth/refreshToken"
-ENDPOINT_PURIFIERS: Final = "user/purifiers"
+# API Endpoints. The service mixes versions, so each path carries its own.
+ENDPOINT_LOGIN: Final = "v2/auth/login"
+ENDPOINT_REFRESH_TOKEN: Final = "v2/auth/refreshToken"
+ENDPOINT_SETTINGS: Final = "v2/auth/getSettings"
+ENDPOINT_PURIFIERS: Final = "v1/user/purifiers"
+
+# Access tokens last 24 hours
+TOKEN_LIFETIME: Final = timedelta(hours=24)
+
+# Saved sign-in session
+STORAGE_VERSION: Final = 1
 
 # Configuration keys
 CONF_PHONE: Final = "phone"

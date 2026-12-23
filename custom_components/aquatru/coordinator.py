@@ -7,7 +7,7 @@ and Home Assistant entities. It serves as the central hub for device state.
 
 Update Strategy:
     - Primary: MQTT real-time updates (when connected)
-    - Fallback: HTTP API polling (every 10 minutes normally, 6 hours with MQTT)
+    - Fallback: HTTP API polling (every 10 minutes normally, hourly with MQTT)
 
 MQTT Integration:
     - Attempts MQTT connection after first successful API poll
@@ -32,17 +32,19 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.issue_registry import (
     IssueSeverity,
     async_create_issue,
     async_delete_issue,
 )
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
     AquaTruApiClient,
+    AquaTruApiError,
     AquaTruAuthError,
     AquaTruConnectionError,
     AquaTruDeviceData,
@@ -59,11 +61,13 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MQTT_FALLBACK_SCAN_INTERVAL,
+    STORAGE_VERSION,
 )
 from .mqtt import (
     AquaTruMqttClient,
     AwsIotSettings,
     parse_device_status,
+    parse_mcu_version,
     parse_sensor_data,
 )
 
@@ -71,6 +75,11 @@ _LOGGER = logging.getLogger(__name__)
 
 # Issue IDs
 ISSUE_CONNECTION_FAILED = "connection_failed"
+
+
+def session_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+    """Return the store that keeps the sign-in session across restarts."""
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}", private=True)
 
 
 class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
@@ -91,7 +100,10 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
             phone=entry.data[CONF_PHONE],
             password=entry.data[CONF_PASSWORD],
             country_code=entry.data.get(CONF_COUNTRY_CODE, DEFAULT_COUNTRY_CODE),
+            on_session_update=self._async_save_session,
         )
+        self._phone = entry.data[CONF_PHONE]
+        self._session_store = session_store(hass, entry.entry_id)
         self.device_id = entry.data[CONF_DEVICE_ID]
         self.device_name = entry.data.get(
             CONF_DEVICE_NAME, f"AquaTru {self.device_id[:8]}"
@@ -101,7 +113,6 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
 
         # MQTT client for real-time updates
         self._mqtt_client: AquaTruMqttClient | None = None
-        self._mqtt_connected = False
 
         # Track consecutive connection failures for repair issues
         self._consecutive_failures = 0
@@ -117,7 +128,7 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
     @property
     def mqtt_connected(self) -> bool:
         """Return True if MQTT is connected."""
-        return self._mqtt_connected and self._mqtt_client is not None
+        return self._mqtt_client is not None and self._mqtt_client.is_connected
 
     @property
     def mqtt_credentials_expiration(self) -> datetime | None:
@@ -125,6 +136,16 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
         if self._mqtt_client is None:
             return None
         return self._mqtt_client.credentials_expiration
+
+    async def _async_setup(self) -> None:
+        """Continue the saved session, so a restart doesn't sign the mobile app out."""
+        saved = await self._session_store.async_load()
+        if saved and saved["phone"] == self._phone:
+            self.client.restore_session(saved)
+
+    async def _async_save_session(self, session: dict[str, Any]) -> None:
+        """Save the session after a login or refresh."""
+        await self._session_store.async_save({"phone": self._phone, **session})
 
     async def async_start_mqtt(self) -> bool:
         """Start MQTT connection for real-time updates."""
@@ -163,26 +184,34 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
 
             # Don't use HA's shared session - let MQTT client create its own
             # session with ThreadedResolver for reliable DNS resolution
-            self._mqtt_client = AquaTruMqttClient(
+            client = AquaTruMqttClient(
                 device_mac=mac_address,
                 aws_settings=aws_settings,
                 on_message=self._on_mqtt_message,
+                on_connection_change=self._on_mqtt_connection_change,
             )
 
-            success = await self._mqtt_client.async_connect()
-            if success:
-                self._mqtt_connected = True
-                # Reduce polling interval since we have real-time updates
-                self.update_interval = MQTT_FALLBACK_SCAN_INTERVAL
-                _LOGGER.debug("MQTT connected, reduced polling to %s", MQTT_FALLBACK_SCAN_INTERVAL)
+            if await client.async_connect():
+                self._mqtt_client = client
+                _LOGGER.debug("MQTT connected")
                 return True
-            else:
-                _LOGGER.warning("Failed to connect to MQTT")
-                return False
+
+            # Leave nothing behind: the next poll starts over with a new client
+            _LOGGER.warning("Failed to connect to MQTT")
+            await client.async_disconnect()
+            return False
 
         except Exception as err:
             _LOGGER.error("Error starting MQTT: %s", err)
             return False
+
+    @callback
+    def _on_mqtt_connection_change(self) -> None:
+        """Handle MQTT dropping or recovering."""
+        self.async_update_listeners()
+        if not self.mqtt_connected:
+            # Poll now, which also returns to the shorter polling interval
+            self.config_entry.async_create_task(self.hass, self.async_request_refresh())
 
     def _on_mqtt_message(self, topic: str, payload: dict[str, Any]) -> None:
         """Handle incoming MQTT message."""
@@ -211,15 +240,12 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
 
             # Parse and update data based on event type
             if event_type == "SENSOR-DATA":
-                updates = parse_sensor_data(payload)
-                self._apply_updates(updates)
+                # A purifier that sends readings is online
+                self._apply_updates({**parse_sensor_data(payload), "is_connected": True})
             elif event_type == "DEVICE-STATUS":
-                updates = parse_device_status(payload)
-                self._apply_updates(updates)
+                self._apply_updates(parse_device_status(payload))
             elif event_type == "MCU-VERSION":
-                if "version" in payload:
-                    self.data.mcu_version = payload["version"]
-                    self.async_set_updated_data(self.data)
+                self._apply_updates({**parse_mcu_version(payload), "is_connected": True})
             elif event_type == "WELCOME":
                 _LOGGER.debug("Device welcomed on MQTT")
 
@@ -237,11 +263,14 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
                 setattr(self.data, key, value)
                 _LOGGER.debug("Updated %s = %s via MQTT", key, value)
 
-        # Notify listeners of the update
-        self.async_set_updated_data(self.data)
+        # Don't use async_set_updated_data: it restarts the polling timer, so a busy
+        # purifier would hold off polling, the only source of usage data, forever.
+        self.last_update_success = True
+        self.async_update_listeners()
 
     async def _async_update_data(self) -> AquaTruDeviceData:
         """Fetch data from API."""
+        self.update_interval = DEFAULT_SCAN_INTERVAL
         try:
             _LOGGER.debug("Fetching data for device_id: %s", self.device_id)
             data = await self.client.async_get_device_data(self.device_id)
@@ -253,10 +282,13 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
                 self.device_mac = data.mac_address
                 _LOGGER.debug("Got MAC address from API: %s", self.device_mac)
 
-            # Try to start MQTT if not connected
-            if not self._mqtt_connected and self.device_mac:
+            # Once started, the MQTT client reconnects by itself
+            if self._mqtt_client is None and self.device_mac:
                 _LOGGER.debug("Attempting to start MQTT connection...")
                 await self.async_start_mqtt()
+
+            if self.mqtt_connected:
+                self.update_interval = MQTT_FALLBACK_SCAN_INTERVAL
 
             # Success - reset failure counter and clear any connection issues
             if self._consecutive_failures > 0:
@@ -270,7 +302,7 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
             return data
         except AquaTruAuthError as err:
             raise ConfigEntryAuthFailed(f"Authentication failed: {err}") from err
-        except AquaTruConnectionError as err:
+        except (AquaTruConnectionError, AquaTruApiError) as err:
             self._consecutive_failures += 1
             if self._consecutive_failures >= CONNECTION_FAILURE_THRESHOLD:
                 async_create_issue(
@@ -297,7 +329,6 @@ class AquaTruDataUpdateCoordinator(DataUpdateCoordinator[AquaTruDeviceData]):
             _LOGGER.debug("Disconnecting MQTT...")
             await self._mqtt_client.async_disconnect()
             self._mqtt_client = None
-            self._mqtt_connected = False
 
         await super().async_shutdown()
         # Close the API client session since we created it

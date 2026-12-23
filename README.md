@@ -92,13 +92,13 @@ Any WiFi-enabled AquaTru purifier that reports to the AquaTru cloud (and works i
 | Money Saved | Estimated money saved vs. bottled water | $ |
 | Bottles Saved | Estimated plastic bottles saved | bottles |
 | Connection Status | Device connection status | connected/disconnected |
-| Filtration Time | Total filtration time | seconds |
+| Filtration Time | Filtration time reported by the purifier, which resets to zero | seconds |
 | WiFi Network | Connected WiFi network name | - |
 | WiFi Version | WiFi module firmware version | - |
 | MCU Version | Main controller firmware version | - |
 | MQTT Status | Real-time connection status | connected/disconnected |
 
-> **Note**: *Money Saved* and *Bottles Saved* are estimates calculated from the total water filtered together with the bottle size and price you configured in the AquaTru app, mirroring the app's own figures (the AquaTru cloud does not return a money-saved value directly). *Daily/Weekly/Monthly Water Usage* reflect the most recent period reported by the cloud.
+> **Note**: *Money Saved* and *Bottles Saved* are estimates calculated from the total water filtered together with the bottle size and price you configured in the AquaTru app, mirroring the app's own figures (the AquaTru cloud does not return a money-saved value directly). *Daily Water Usage* is 0 until water is filtered that day. *Weekly/Monthly Water Usage* reflect the most recent period reported by the cloud.
 
 > **Note**: Water-volume sensors report in gallons natively; Home Assistant automatically converts them to your configured unit system (e.g. liters) for display.
 
@@ -195,7 +195,7 @@ Entity IDs are based on your device name in the AquaTru app. If you rename your 
 
 The integration uses two methods for data updates:
 
-- **Cloud Polling**: The AquaTru cloud API is polled every 10 minutes for comprehensive device data including filter life, usage statistics, and savings calculations. When MQTT is connected, polling is reduced to every 6 hours as a fallback.
+- **Cloud Polling**: The AquaTru cloud API is polled every 10 minutes for comprehensive device data including filter life, usage statistics, and savings calculations. When MQTT is connected, polling is reduced to every hour, which keeps the usage figures up to date.
 - **MQTT Real-time Updates**: When available, the integration connects to AquaTru's MQTT service for instant updates to TDS readings and device status. AWS credentials are automatically refreshed every 6 hours.
 
 The MQTT Status sensor indicates whether real-time updates are active.
@@ -203,14 +203,15 @@ The MQTT Status sensor indicates whether real-time updates are active.
 ## Known Limitations
 
 - **Cloud Dependency**: This integration requires an active internet connection to communicate with AquaTru's cloud API. Local-only control is not supported.
+- **One Session per Account**: AquaTru allows one signed-in session per account. Signing in on the mobile app signs this integration out, and it then has to recover its session, which may sign the app out in return.
 - **Single Device per Entry**: Each config entry supports one AquaTru device. If you have multiple devices, add the integration multiple times.
-- **Usage Statistics**: Daily, weekly, and monthly usage are calculated server-side and may lag real usage. When the cloud has not yet reported the current period, the sensor shows the most recent period it has data for.
+- **Usage Statistics**: Daily, weekly, and monthly usage are calculated server-side and may lag real usage. When the cloud has not yet reported the current week or month, the sensor shows the most recent period it has data for.
 - **MQTT Availability**: Real-time MQTT updates depend on AquaTru's AWS IoT infrastructure. If MQTT is unavailable, the integration falls back to cloud polling.
 - **Filter Reset**: Filter life cannot be reset through this integration; use the official AquaTru mobile app.
 
 ## Privacy & Security
 
-- Credentials are stored securely in Home Assistant's encrypted storage
+- Your credentials and sign-in session are stored in Home Assistant's configuration folder. Home Assistant does not encrypt it, so protect access to it and to your backups
 - All communication with AquaTru's API uses HTTPS
 - No data is sent to third parties
 

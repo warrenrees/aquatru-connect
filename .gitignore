@@ -9,6 +9,9 @@ venv/
 .testenv/
 ENV/
 
+# AquaTru app package used for research, never to be published
+/source/
+
 # IDE
 .idea/
 .vscode/

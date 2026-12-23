@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from .coordinator import AquaTruDataUpdateCoordinator
+from .coordinator import AquaTruDataUpdateCoordinator, session_store
 
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
@@ -44,3 +44,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: AquaTruConfigEntry) -> 
         await entry.runtime_data.coordinator.async_shutdown()
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: AquaTruConfigEntry) -> None:
+    """Delete the saved sign-in session."""
+    await session_store(hass, entry.entry_id).async_remove()

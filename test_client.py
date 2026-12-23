@@ -126,8 +126,7 @@ class DebugApiClient(AquaTruApiClient):
         data: dict[str, Any] | None = None,
         include_auth: bool = True,
         retry_auth: bool = True,
-        use_bearer: bool = True,
-    ) -> dict[str, Any]:
+    ) -> Any:
         """Make an API request with verbose debug output."""
         if self._verbose:
             print_section(f"API Request: {method} {endpoint}")
@@ -137,11 +136,14 @@ class DebugApiClient(AquaTruApiClient):
                 safe_data = {k: ("***" if k == "password" else v) for k, v in data.items()}
                 print(f"  Body: {json.dumps(safe_data)}")
 
-        result = await super()._request(method, endpoint, data, include_auth, retry_auth, use_bearer)
+        result = await super()._request(method, endpoint, data, include_auth, retry_auth)
 
         if self._verbose:
             print(f"  {Colors.BOLD}Response:{Colors.END}")
-            print_json(result)
+            if include_auth:
+                print_json(result)
+            else:
+                print("  (hidden: sign-in replies hold tokens and personal details)")
 
         return result
 
@@ -332,7 +334,6 @@ async def run_tests(
             await client.async_login()
             print_success("Login successful!")
             print_info("Access Token", f"{client.access_token[:30]}..." if client.access_token else None)
-            print_info("User ID", client._user_id)
             print_info("Token Expiry", client._token_expiry)
         except AquaTruAuthError as e:
             print_error(f"Login failed: {e}")

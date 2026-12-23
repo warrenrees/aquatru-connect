@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.aquatru.api import (
+    AquaTruApiError,
     AquaTruAuthError,
     AquaTruConnectionError,
     AquaTruDevice,
@@ -245,3 +246,15 @@ async def test_reauth_flow(
 
     assert result["type"] == FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
+
+async def test_form_server_error(hass: HomeAssistant) -> None:
+    """A fault at AquaTru is shown as a connection problem, not as an unknown error."""
+    with patch("custom_components.aquatru.config_flow.AquaTruApiClient") as mock_client_class:
+        mock_client = mock_client_class.return_value = AsyncMock()
+        mock_client.async_login.side_effect = AquaTruApiError("down", 503)
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_USER},
+            data={CONF_PHONE: "5551234567", "password": "testpassword", CONF_COUNTRY_CODE: "US"},
+        )
+    assert result["errors"] == {"base": "cannot_connect"}
