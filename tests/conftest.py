@@ -61,6 +61,7 @@ def mock_device_data() -> AquaTruDeviceData:
         daily_usage=1.5,
         weekly_usage=10.0,
         monthly_usage=40.0,
+        yearly_usage=294.0,
         total_usage=500.0,
         filtration_time=3600,
         money_saved=150.0,

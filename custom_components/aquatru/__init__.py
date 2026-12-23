@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import AquaTruDataUpdateCoordinator, session_store
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.SENSOR]
 
 
 @dataclass

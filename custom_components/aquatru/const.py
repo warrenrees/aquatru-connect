@@ -57,11 +57,14 @@ SENSOR_FILTER_VOC: Final = "filter_voc"
 SENSOR_USAGE_DAILY: Final = "usage_daily"
 SENSOR_USAGE_WEEKLY: Final = "usage_weekly"
 SENSOR_USAGE_MONTHLY: Final = "usage_monthly"
+SENSOR_USAGE_YEARLY: Final = "usage_yearly"
 SENSOR_USAGE_TOTAL: Final = "usage_total"
 SENSOR_MONEY_SAVED: Final = "money_saved"
 SENSOR_BOTTLES_SAVED: Final = "bottles_saved"
 SENSOR_CONNECTION_STATUS: Final = "connection_status"
 SENSOR_FILTRATION_TIME: Final = "filtration_time"
+SENSOR_VOC_FILTER_TYPE: Final = "voc_filter_type"
+SENSOR_PURCHASE_DATE: Final = "purchase_date"
 SENSOR_WIFI_VERSION: Final = "wifi_version"
 SENSOR_MCU_VERSION: Final = "mcu_version"
 SENSOR_WIFI_NETWORK: Final = "wifi_network"
@@ -75,6 +78,18 @@ BINARY_SENSOR_TAP_NEAR_END: Final = "tap_near_end"
 BINARY_SENSOR_CLEAN_REMOVED: Final = "clean_removed"
 BINARY_SENSOR_SYNCED: Final = "synced"
 BINARY_SENSOR_COVER_UP: Final = "cover_up"
+
+# Button keys
+BUTTON_RESET_PRE: Final = "reset_filter_pre"
+BUTTON_RESET_RO: Final = "reset_filter_ro"
+BUTTON_RESET_VOC: Final = "reset_filter_voc"
+BUTTON_RESET_VOC_PH: Final = "reset_filter_voc_ph"
+
+# Filter reset actions, as the service names them
+ACTION_RESET_PRE: Final = "resetPreFilter"
+ACTION_RESET_RO: Final = "resetRevFilter"
+ACTION_RESET_VOC: Final = "resetVocFilter"
+ACTION_RESET_VOC_PH: Final = "resetVocPhFilter"
 
 # Units
 UNIT_PPM: Final = "ppm"

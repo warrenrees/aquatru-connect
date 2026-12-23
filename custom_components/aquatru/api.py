@@ -9,7 +9,7 @@ Data Flow:
     1. Login: Phone/password authentication returns an access and a refresh token
     2. Refresh: The refresh token renews the access token without a new login
     3. Polling: Calls to /user/purifiers list the devices and their readings
-    4. Statistics: Separate endpoint for daily/weekly/monthly usage
+    4. Statistics: Separate endpoint for daily/weekly/monthly/yearly usage
 
 AquaTru allows one session per account: a new login, from any device, cancels the
 previous one, while a refresh does not. So a login here signs the user out of the
@@ -118,6 +118,7 @@ class AquaTruDeviceData:
     daily_usage: float | None = None
     weekly_usage: float | None = None
     monthly_usage: float | None = None
+    yearly_usage: float | None = None
     total_usage: float | None = None  # purifiedAmount in gallons
     filtration_time: int | None = None  # In seconds, resets to zero
     # Savings statistics
@@ -137,7 +138,7 @@ class AquaTruDeviceData:
     wifi_version: str | None = None
     mcu_version: str | None = None
     purchase_date: datetime | None = None
-    is_voc_ph: bool = False  # Has VOC pH+ filter
+    is_voc_ph: bool | None = None  # Has VOC pH+ filter
     # Last update timestamp
     last_updated: datetime | None = None
 
@@ -245,6 +246,9 @@ class AquaTruApiClient:
             async with session.request(
                 method, url, json=data, headers=headers, timeout=aiohttp.ClientTimeout(total=API_TIMEOUT_SECONDS)
             ) as response:
+                if response.status == 204:
+                    return {}
+
                 try:
                     response_data = await response.json()
                 except Exception as json_err:
@@ -524,10 +528,21 @@ class AquaTruApiClient:
         device_data.last_updated = datetime.now(UTC)
         return device_data
 
+    async def async_reset_filter(self, device_id: str, action: str) -> None:
+        """Tell AquaTru that a filter has been replaced.
+
+        action is one of the ACTION_RESET_* constants. The service only confirms
+        the request: the new filter life can take up to 3 hours to show.
+        """
+        await self.async_ensure_authenticated()
+        await self._request(
+            "POST", f"{ENDPOINT_PURIFIERS}/{device_id}/actions", data={"action": action}
+        )
+
     async def _fetch_usage_statistics(
         self, device_id: str, device_data: AquaTruDeviceData
     ) -> None:
-        """Fetch and parse usage statistics for daily, weekly, monthly usage."""
+        """Fetch and parse usage statistics for daily, weekly, monthly and yearly usage."""
         today = dt_util.now()
 
         # Get daily stats. Days without usage are left out, so no entry means zero.
@@ -548,8 +563,13 @@ class AquaTruApiClient:
             monthly_stats, today.strftime("%Y-%m")
         )
 
-        _LOGGER.debug("Usage stats: daily=%s, weekly=%s, monthly=%s",
-                      device_data.daily_usage, device_data.weekly_usage, device_data.monthly_usage)
+        # Get yearly stats, in the same form as the mobile app asks for them
+        yearly_stats = await self.async_get_statistics(device_id, "year", 5)
+        device_data.yearly_usage = self._exact_period_usage(yearly_stats, today.strftime("%Y"))
+
+        _LOGGER.debug("Usage stats: daily=%s, weekly=%s, monthly=%s, yearly=%s",
+                      device_data.daily_usage, device_data.weekly_usage,
+                      device_data.monthly_usage, device_data.yearly_usage)
 
     @staticmethod
     def _exact_period_usage(stats: list[dict[str, Any]], period: str) -> float | None:
@@ -665,7 +685,7 @@ class AquaTruApiClient:
         # Device info
         device_data.wifi_version = data.get("wifiVersion")
         device_data.mcu_version = data.get("mcuVersion")
-        device_data.is_voc_ph = data.get("isVocPH", False)
+        device_data.is_voc_ph = data.get("isVocPH")
 
         # Parse purchase date
         purchase_date_str = data.get("purchaseDate")
